@@ -1,0 +1,154 @@
+---
+title: "What Predicts the Price of a Diamond?"
+subtitle: "A held-out comparison of a pricing benchmark, a regression tree, and gradient boosting"
+author: "Manshu"
+date: "2026-12-07"
+description: "Can a model price round-cut diamonds from their four Cs, and which traits drive its predictions?"
+categories: [machine learning, prediction, pricing]
+engine: knitr
+format:
+  html:
+    toc: true
+    code-fold: true
+    code-summary: "Show reproducible code"
+    code-tools: true
+    embed-resources: true
+execute:
+  echo: true
+  message: false
+  warning: false
+---
+
+```{r}
+#| label: setup
+#| include: false
+library(ggplot2)
+source("scripts/analysis.R")
+dollars <- scales::label_dollar(accuracy = 1)
+number <- scales::label_comma()
+```
+
+## The pricing question
+
+Two diamonds can weigh exactly one carat and still sell for very different
+prices. Could a model use the four Cs of diamond grading to give a buyer a
+reasonable starting price for comparison? I use the round-cut diamonds
+recorded in the [ggplot2 diamonds dataset](https://ggplot2.tidyverse.org/reference/diamonds.html).
+The outcome is price in US dollars. The inputs are carat weight, cut grade,
+color grade, and clarity grade. A model that uses only these four grades and
+measurements could produce an estimate from a product listing before the
+buyer sees a price.
+
+```{r}
+#| label: analysis
+analysis <- run_analysis()
+metrics <- analysis$metrics
+winner <- metrics[metrics$selected, ]
+benchmark <- metrics[metrics$model == "Log-linear benchmark", ]
+rmse_gain <- 1 - winner$test_rmse / benchmark$test_rmse
+```
+
+## How I tested the models
+
+The source has `r number(nrow(ggplot2::diamonds))` records. I removed
+repeated rows and assigned about 20% of distinct four-C profiles to the test
+set, keeping all stones with the same recorded profile together. This gave
+`r number(analysis$split$rows[1])` training stones and
+`r number(analysis$split$rows[2])` test stones. The split asks how well the
+models price profiles they have never seen in the same dataset. The records
+have no sale dates for a forward-in-time test.
+
+- **Log-linear benchmark.** Log price depends on log carat and a separate
+  adjustment for each grade. A training residual correction converts the
+  log prediction back to an estimated dollar price.
+- **Regression tree.** A series of splits, such as whether a stone exceeds a
+  carat threshold, creates groups of similar stones. Each group gets its
+  average training price.
+- **Gradient boosting.** A sequence of shallow trees predicts log price.
+  Each new tree takes a small step toward correcting the preceding model's
+  errors. I use the same training residual correction as for the benchmark.
+
+All candidates used the same three grouped folds inside the training set. I
+tried tree depths of 4, 7, and 10 for the single tree, and depths of 2 and 3
+with 40, 80, or 120 rounds for boosting. Pooled cross-validation RMSE
+selected the settings and the preferred method. I then refit each model on
+all training rows and scored them on the reserved test rows.
+
+## What happened on the test set?
+
+RMSE gives more weight to large misses. MAE gives the average dollar miss.
+Gradient boosting, selected in cross-validation with depth `r winner$depth`
+and `r winner$rounds` rounds, also had the lowest error on both test
+metrics. Its test RMSE was about `r sprintf("%.0f%%", 100 * rmse_gain)`
+below the benchmark, and its typical error measured by MAE was
+`r dollars(winner$test_mae)`.
+
+```{r}
+#| label: metrics
+knitr::kable(data.frame(
+  Model = metrics$model,
+  `CV RMSE` = dollars(metrics$cv_rmse),
+  `Test RMSE` = dollars(metrics$test_rmse),
+  `Test MAE` = dollars(metrics$test_mae),
+  check.names = FALSE
+))
+```
+
+```{r}
+#| label: fig-predictions
+#| fig-width: 7
+#| fig-height: 5
+#| fig-alt: "Actual versus predicted prices cluster near the perfect-prediction line, with wider spread among expensive diamonds."
+#| fig-cap: "Each point is a held-out diamond. The dashed line marks a perfect price prediction."
+plot_data <- data.frame(Actual = analysis$actual, Predicted = analysis$predicted)
+price_limits <- c(0, max(20000, ceiling(max(plot_data) / 5000) * 5000))
+ggplot(plot_data, aes(Actual, Predicted)) +
+  geom_abline(slope = 1, intercept = 0, color = "#52606D", linetype = 2) +
+  geom_point(alpha = 0.17, size = 0.8, color = "#157A83") +
+  scale_x_continuous(labels = dollars, breaks = seq(0, price_limits[2], 5000)) +
+  scale_y_continuous(labels = dollars, breaks = seq(0, price_limits[2], 5000)) +
+  coord_fixed(xlim = price_limits, ylim = price_limits, expand = FALSE) +
+  labs(x = "Recorded price (USD)", y = "Predicted price (USD)") +
+  theme_minimal(base_size = 12) +
+  theme(panel.grid.minor = element_blank())
+```
+
+The wider scatter among higher-priced stones matters in practice. A buyer
+comparing expensive stones should expect larger dollar misses than the
+overall average suggests.
+
+## What did the model learn?
+
+I shuffled one predictor at a time across the test stones, predicted again,
+and measured how much RMSE rose. Repeating each shuffle five times smooths
+out the randomness. Weight ranked first by a wide margin. Clarity and color
+followed, while shuffling cut grade caused the smallest increase. That
+ordering describes how much this model relies on each variable. Shuffling
+can create unusual combinations of grades and weights, so the increases
+cannot be read as the dollar value of changing one trait.
+
+```{r}
+#| label: fig-importance
+#| fig-width: 7
+#| fig-height: 3.7
+#| fig-alt: "Carat has the largest effect on test error when shuffled, followed by clarity, color, and cut."
+#| fig-cap: "Mean increase in test RMSE after shuffling each feature across the held-out stones."
+ggplot(analysis$importance, aes(rmse_increase, reorder(feature, rmse_increase))) +
+  geom_col(width = 0.58, fill = "#157A83") +
+  scale_x_continuous(labels = dollars, expand = expansion(mult = c(0, 0.06))) +
+  scale_y_discrete(labels = tools::toTitleCase) +
+  labs(x = "Increase in test RMSE (USD)", y = NULL) +
+  theme_minimal(base_size = 12) +
+  theme(panel.grid.minor = element_blank(), panel.grid.major.y = element_blank())
+```
+
+## Which model would I use?
+
+I would use boosting as a comparison tool for similar round-cut diamonds.
+It won on training-fold validation and reduced both large misses and
+average dollar error on the test set. Carat does most of the predictive
+work, and clarity and color still help distinguish stones with similar
+weights. I'd use the fitted value to flag listings worth comparing more
+closely. Pricing in another market or time period would require a fresh
+test on data from that setting.
+

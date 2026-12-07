@@ -1,0 +1,11 @@
+"model","depth","rounds","cv_rmse"
+"Log-linear benchmark",NA,NA,795.673952729735
+"Regression tree",4,NA,1172.79954750352
+"Regression tree",7,NA,762.724861171413
+"Regression tree",10,NA,665.99248657463
+"Gradient boosting",2,40,1114.34254085747
+"Gradient boosting",3,40,835.201301213513
+"Gradient boosting",2,80,783.957764425565
+"Gradient boosting",3,80,614.605498395237
+"Gradient boosting",2,120,677.005425838006
+"Gradient boosting",3,120,575.97618209928
